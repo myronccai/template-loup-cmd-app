@@ -1,20 +1,21 @@
-# Common mistakes: wrong code, the real message, the fix (toolchain 1.25.1)
+# Common mistakes: wrong code, the real message, the fix (toolchain 1.36.0)
 
 Each entry shows code an agent coming from another language tends to write,
 the exact output of `loup run` (or `loup check` for freestanding code), why
-it happens, and the corrected program. Paths are shown as `main.<ext>`.
+it happens, and the corrected program. Paths are shown as `main.<ext>`;
+messages are from `loup run` 1.35.0, which 1.36.0 builds on.
 
 Contents: [Modes and entry points](#modes-and-entry-points) ·
 [Syntax from other languages](#syntax-from-other-languages) ·
 [Types and values](#types-and-values) · [Classes](#classes) ·
 [Ownership](#ownership) · [Errors and Option/Result](#errors-and-optionresult) ·
-[Silent behaviour gaps](#silent-behaviour-gaps)
+[Behaviour gaps](#behaviour-gaps)
 
 ## Modes and entry points
 
 ### 1. A retired mode name
 
-```loup,ignore
+```loup,does_not_compile
 @mode(native)
 
 func main(): void {
@@ -22,11 +23,13 @@ func main(): void {
 }
 ```
 
-No diagnostic, no output, exit status 0. `native`, `compiled` and `scripted`
-are v1.16 names; unknown names run the file as `host.scripted`, so `main()`
-is never called. (This listing is not run by the verifier, which rejects
-retired names outright.) Fix: use a current name, and the extension that goes
-with it (`.lphc`):
+```text
+main.lphc:1:1: error[E_MODE_UNKNOWN]: E_MODE_UNKNOWN: `@mode(native)` names no execution mode — the modes are web.scripted, web.compiled, host.scripted, host.dual, host.native, freestanding and portable (§1-2.5.1)
+  note: `native` is the retired v1.16 name; write `@mode(host.native)`
+```
+
+`native`, `compiled` and `scripted` are v1.16 names. Fix: use a current name,
+and the extension that goes with it (`.lphc`):
 
 ```loup
 @mode(host.native)
@@ -106,12 +109,10 @@ func main(): void {
 ```
 
 ```text
-main.lpweb:3:1: error[E0001]: `@mode(web.compiled)` module cannot import `@mode(host.scripted)` module
-  note: `@mode(web.compiled)` modules can only import other `@mode(web.compiled)` modules
-  note: error code: E_COMPILED_IMPORT_SCRIPTED
+main.lpweb:3:1: error[E_COMPILED_IMPORT_SCRIPTED]: `@mode(web.compiled)` module cannot import `@mode(host.scripted)` module (`main.lpweb` imports `core.math`)
 ```
 
-No standard-library module can be imported from `web.compiled` in 1.25.1.
+No standard-library module can be imported from `web.compiled` in 1.36.0.
 Write the logic yourself, or use `host.dual` if the target is not a browser.
 
 ## Syntax from other languages
@@ -235,8 +236,8 @@ println(floor(sqrt(10.0)));
 ```
 
 ```text
-main.lpscr:3:23: error[E0001]: expected LParen, found Identifier
-main.lpscr:3:34: error[E0001]: expected RParen, found Semicolon
+main.lpscr:3:23: error[E0001]: expected '(', found identifier
+main.lpscr:3:34: error[E0001]: expected ')', found ';'
 ```
 
 ```loup
@@ -258,7 +259,7 @@ println(len(names));
 ```
 
 ```text
-main.lpscr:5:9: error[E0001]: undefined identifier `len`
+main.lpscr:5:9: error[E0100]: undefined identifier `len`
 ```
 
 Once `len` is fixed, the next run reports
@@ -279,7 +280,7 @@ println(names.len());
 3
 ```
 
-Also absent: `int(x)` / `float(x)` (use `"7".toInt()`, `n as float`),
+Also avoid `int(x)` / `float(x)` (use `int.parse("7")`, `n as float`); absent:
 `upper()` (use `to_uppercase()`), `.length` as a property.
 
 ### 11. println with several arguments
@@ -320,7 +321,6 @@ println(type);
 ```text
 main.lpscr:3:5: error[E0001]: `type` is a reserved word (§1-3.4) and cannot name a binding
   note: rename the binding — e.g. `type_value`
-main.lpscr:4:9: error[E0001]: expected expression
 ```
 
 Rename it (`kind`, `format`). Other common collisions: `match`, `from`,
@@ -340,7 +340,7 @@ println(average);
 ```
 
 ```text
-main.lpscr:4:15: error[E0001]: E_NUMERIC_TYPE_MISMATCH: mixed 'float' and 'int' operands for operator '/' — convert one operand explicitly (`as float` or `as int`)
+main.lpscr:4:15: error[E_NUMERIC_TYPE_MISMATCH]: E_NUMERIC_TYPE_MISMATCH: mixed 'float' and 'int' operands for operator '/' — convert one operand explicitly (`as float` or `as int`)
 ```
 
 ```loup
@@ -365,7 +365,7 @@ println("count: " + n);
 ```
 
 ```text
-main.lpscr:4:9: error[E_OPERATOR_MISSING]: binary `+` on a string requires a string operand, found `int`;                          there is no implicit conversion — use `.to_string()`
+main.lpscr:4:9: error[E_OPERATOR_MISSING]: binary `+` on a string requires a string operand, found `int`; there is no implicit conversion — use `.to_string()`
 ```
 
 ```loup
@@ -724,7 +724,7 @@ try {
 ```
 
 ```text
-main.lpscr:5:11: error[E0001]: expected RParen, found Colon
+main.lpscr:5:11: error[E0001]: expected ')', found ':'
 main.lpscr:5:11: error[E0002]: expected `{`
 main.lpscr:5:11: error[E0001]: expected expression
 main.lpscr:5:13: error[E0003]: expected `;`
@@ -760,19 +760,8 @@ println(port.isSome());
 main.lpscr:4:9: error[E0001]: type 'Option[int]' has no method 'isSome'
 ```
 
-`unwrapOr` is worse: it compiles and fails when it runs.
-
-```loup,throws
-@mode(host.scripted)
-
-from system.text import (parseInt);
-
-println(parseInt("80").unwrapOr(0));
-```
-
-```text
-Uncaught RuntimeError: internal interpreter limitation: unsupported instruction: CallVirtual unwrapOr on user class Result — method not found
-```
+`unwrapOr` and `ok()` fail the same way (`type 'Result[int, string]' has no
+method 'unwrapOr'`).
 
 ```loup
 @mode(host.scripted)
@@ -786,15 +775,14 @@ println(parseInt("80").unwrap_or(0));
 
 ### 29. `?` on an Option
 
-```loup,throws
+```loup,does_not_compile
 @mode(host.scripted)
 
 func first_word(text: string): Option[string] {
-    let words = text.split(" ");
     if (text.is_empty()) {
         return None;
     }
-    return Some(words[0]);
+    return Some(text.split(" ")[0]);
 }
 
 func shout_first(text: string): Result[string, string] {
@@ -802,17 +790,14 @@ func shout_first(text: string): Result[string, string] {
     return Ok(w.to_uppercase());
 }
 
-println(shout_first("hello world"));
-println(shout_first(""));
+println(shout_first("hello world").unwrap_or("?"));
 ```
 
 ```text
-HELLO
-Uncaught RenderError: rendered an `Err` value: Err(None)
-  at <main> (main.lpscr:17:1)
+main.lpscr:11:13: error[E_PROPAGATE_NOT_RESULT]: E_PROPAGATE_NOT_RESULT: the '?' operator applies only to a `Result[T, E]`; this operand is a 'Option[string]' (§1-5.7)
 ```
 
-It compiles: a `None` silently becomes `Err(None)`. Convert explicitly:
+Convert explicitly:
 
 ```loup
 @mode(host.scripted)
@@ -841,70 +826,124 @@ HELLO
 empty text
 ```
 
-### 30. `panic` in hosted code
+### 30. `panic` for an error the caller should handle
 
-```loup,does_not_compile
+```loup,panics
 @mode(host.scripted)
 
-func check_age(age: int): void {
-    if (age < 0) {
-        panic("negative age");
+func risky(n: int): int {
+    if (n < 0) {
+        panic("negative input");
     }
+    return n * 2;
 }
 
-check_age(3);
+try {
+    println(risky(-1));
+} catch (Exception as e) {
+    println("recovered");
+}
 ```
 
 ```text
-main.lpscr:5:9: error[E0001]: undefined identifier `panic`
+panic: negative input
 ```
 
-Fix: `throw ValueError("negative age");` (or `unreachable` for a state that
-cannot happen).
-
-## Silent behaviour gaps
-
-These compile and run but do not do what the specification says.
-
-### 31. `defer` never runs
-
-```loup,not_desired_behavior
-@mode(host.scripted)
-
-func work(): void {
-    defer println("cleanup");
-    println("working");
-}
-
-work();
-```
-
-```text
-working
-```
-
-Use `try`/`finally`:
+Exit status 1: no `catch` intercepts a panic (nor `x!` on `None`, nor a
+reached `unreachable`). Throw an exception instead:
 
 ```loup
 @mode(host.scripted)
 
-func work(): void {
-    try {
-        println("working");
-    } finally {
-        println("cleanup");
+func risky(n: int): int {
+    if (n < 0) {
+        throw ValueError("negative input");
     }
+    return n * 2;
 }
 
-work();
+try {
+    println(risky(-1));
+} catch (ValueError as e) {
+    println(i"recovered: {$ e.message $}");
+}
 ```
 
 ```text
-working
-cleanup
+recovered: negative input
 ```
 
-### 32. `toInt()` on bad input
+### 31. `x in xs`
+
+```loup,does_not_compile
+@mode(host.scripted)
+
+let tags = ["a", "b"];
+if ("a" in tags) {
+    println("found");
+}
+```
+
+```text
+main.lpscr:4:9: error[E0001]: expected ')', found 'in'
+main.lpscr:4:9: error[E0002]: expected `{`
+main.lpscr:4:9: error[E0001]: expected expression
+main.lpscr:4:12: error[E0003]: expected `;`
+main.lpscr:6:1: error[E0001]: expected expression
+```
+
+The specification has the `in` operator, but the self-hosted `loup run` and
+`loup check` (Linux x86-64) do not parse it (`loup-bootstrap` does). Use the
+methods, which work everywhere: `tags.contains("a")`, `d.containsKey(k)`,
+`s.contains("sub")`. `r"..."` raw strings are in the same state.
+
+### 32. Relying on integer wraparound
+
+```loup,throws
+@mode(host.scripted)
+
+func hash(text: string): int {
+    var h = 1469598103934665603;
+    for (c in text.chars()) {
+        h = h * 1099511628211 + c.byteLength();
+    }
+    return h;
+}
+
+println(hash("loup"));
+```
+
+```text
+Uncaught NumericOverflowError: arithmetic overflow: result does not fit int64
+  at hash (main.lpscr:6:13)
+  at <main> (main.lpscr:11:9)
+```
+
+Integer arithmetic is checked in every mode. Declare modular arithmetic:
+
+```loup
+@mode(host.scripted)
+
+func hash(text: string): uint64 {
+    var h: wrapping uint64 = 1469598103934665603;
+    for (c in text.chars()) {
+        h = h * 1099511628211 + (c.byteLength() as wrapping uint64);
+    }
+    return h as uint64;
+}
+
+println(hash("loup"));
+```
+
+```text
+4179666599177688251
+```
+
+## Behaviour gaps
+
+These compile and run but do not do what you may expect.
+
+### 33. `toInt()` on bad input
 
 ```loup,not_desired_behavior
 @mode(host.scripted)
@@ -917,7 +956,8 @@ println(qty);
 0
 ```
 
-Validate with `parseInt`, which returns a `Result`:
+Validate with `parseInt`, which returns a `Result` (or `int.parse`, which
+throws `ValueError`):
 
 ```loup
 @mode(host.scripted)
@@ -934,36 +974,24 @@ match parseInt("ten") {
 not a number: invalid integer: ten
 ```
 
-### 33. Comparing lists with `==`
+### 34. `html` fences do not escape
 
-```loup,not_desired_behavior
+````loup,not_desired_behavior
 @mode(host.scripted)
 
-println([1, 2] == [1, 2]);
-```
+let v = "<b>x</b>";
+let page = ```(html):(none)
+<p>{$ v $}</p>
+```;
+println(page.render({}));
+````
 
 ```text
-false
+<p><b>x</b></p>
 ```
 
-Element-wise list equality is specified but not implemented. Compare lengths
-and elements yourself (struct and enum `==` do work).
-
-### 34. `int` overflow
-
-```loup,not_desired_behavior
-@mode(host.scripted)
-
-let big = 9223372036854775807;
-println(big + 1);
-```
-
-```text
--9223372036854775808
-```
-
-`int` wraps silently (the specification says it traps). Sized integers
-(`int8` ... `uint64`) throw `NumericOverflowError`.
+The value is emitted raw. Escape untrusted text yourself before you render
+it (`replaceAll` from `system.text` for `&`, `<`, `>`, `"`).
 
 ### 35. A line that starts with `(` continues the previous one
 
@@ -976,7 +1004,6 @@ println(a)
 ```
 
 ```text
-main.lpscr:3:9: error[E0001]: expression of type 'int' is not callable
 main.lpscr:4:2: error[E0001]: type of 'a' is not yet known
 ```
 

@@ -1,4 +1,4 @@
-# Types and ownership (toolchain 1.25.1)
+# Types and ownership (toolchain 1.36.0)
 
 Contents: [Values and references](#values-and-references) · [Structs](#structs) ·
 [Enums](#enums) · [Classes](#classes) · [Abstract classes](#abstract-classes) ·
@@ -85,11 +85,12 @@ true
 - Write struct fields without a keyword (immutable) or with `var`.
   Assigning an immutable field is
   `cannot assign to immutable field 'x' of struct 'P'`. Declare the binding
-  `var` when you assign fields (1.25.1 does not yet enforce that part).
+  `var` when you assign fields (1.36.0 does not yet enforce that part).
 - Construct with named arguments (`Point(x = 1.0, y = 2.0)`); fields with a
   default may be left out. `p with (x = 9.0)` copies with changes.
 - Struct methods are plain `func` (no `modifier`; `E_MODIFIER_ON_STRUCT`).
-  `==` compares fields.
+  `==` compares fields (a struct with a NaN float field equals nothing, itself
+  included).
 - A struct may not hold a class reference in a field
   (`E_STRUCT_CLASS_FIELD`); make it a class, or store a value type.
 
@@ -126,8 +127,9 @@ true
 - Payload variants are constructed with named arguments. A variant with no
   payload is written `Token.End`.
 - An enum must have at least one variant (use `impossible` for "no value").
-- `==` on enums is structural. Native builds refuse tuple and `Result`
-  payloads inside enums.
+- `==` on enums is structural: the same variant with equal payloads.
+- A positional pattern lists every payload field: `Token.Num(v)` here, but a
+  two-field variant needs `Rect(w, _)` (`E_MATCH_ARITY`).
 
 ## Classes
 
@@ -196,21 +198,22 @@ localhost:8080 default 8080
 - `super(args)` must run before the subclass touches `this`; `super.m()` calls
   the parent's method.
 - `override` is required on every method that redefines an inherited one
-  (`E_OVERRIDE_REQUIRED`), including implementations of abstract methods.
+  (`E_OVERRIDE_REQUIRED`); on the implementation of an abstract method it is
+  accepted but optional.
 - A method that only reads may mutate collections inside fields
-  (`this.items.push(x)`) without `modifier` in 1.25.1; assigning a field
-  (`this.count = ...`) needs `modifier`.
+  (`this.items.push(x)`) without `modifier` in 1.36.0; assigning a field
+  (`this.count = ...`) needs `modifier`. A `let` field cannot be assigned
+  after construction (`cannot assign to immutable field`).
 - `x is T` tests the runtime class; `x as T` converts.
 
 ## Abstract classes
 
-Abstract methods with a non-`void` return type do not compile in 1.25.1:
-
-```loup,does_not_compile
+```loup
 @mode(host.scripted)
 
 abstract class Shape {
     abstract func area(): float;
+    pub func describe(): string { return i"area {$ this.area() $}"; }
 }
 
 class Square : Shape {
@@ -219,38 +222,17 @@ class Square : Shape {
     pub override func area(): float { return this.side * this.side; }
 }
 
-println(Square(3.0).area());
-```
-
-```text
-main.lpscr:4:5: error[E0001]: method 'area' may not return a value on all code paths
-```
-
-Use an interface for the contract:
-
-```loup
-@mode(host.scripted)
-
-interface Shape {
-    func area(): float;
-}
-
-class Square implements Shape {
-    pub let side: float;
-    new(side: float) { this.side = side; }
-    pub func area(): float { return this.side * this.side; }
-}
-
 let shapes: list[Shape] = [Square(3.0)];
-println(shapes[0].area());
+println(shapes[0].describe());
 ```
 
 ```text
-9
+area 9
 ```
 
-`abstract func run(): void;` works. Instantiating an abstract class is not
-rejected in 1.25.1, so do not rely on the compiler to stop it.
+Constructing the abstract class itself (`Shape()`) is
+`E_ABSTRACT_INSTANTIATION: cannot instantiate abstract class `Shape``. An
+`interface` is the alternative when there is no shared state or code.
 
 ## Interfaces and operators
 
@@ -293,6 +275,11 @@ true
   A class must implement every method without a default
   (`class 'A' does not implement all methods of interface 'Named'`).
 - Implementing `Comparable[T]` (`compareTo`) enables `<`, `>`, `<=`, `>=`.
+- Implementing `Equatable[T]` with `pub operator func ==(other: T): bool`
+  replaces identity for `==` / `!=`, also where the value sits inside a list,
+  a dict key, a set, a tuple, a struct field or an `Option` / enum payload
+  (`[Key(1)] == [Key(1)]`, `xs.contains(Key(2))`). A dict key or set member
+  type also needs `Hashable` (`E_HASHABLE_REQUIRED`).
 - Operators: `pub operator func +(o: T): R` plus `implements Add[T, R]` (two
   type arguments). Likewise `Sub`, `Mul`, ....
 
@@ -332,11 +319,11 @@ pear
 2
 ```
 
-- Type parameters go in brackets after the name. Put bounds in a `where`
-  clause: an inline bound (`func f[T: Comparable[T]]`) does not make the
-  operators available in 1.25.1 (`type 'T0' has no method 'compareTo'`).
-- Give a generic class instance its type with an annotation
-  (`let s: Stack[int] = Stack();`). `Stack[int]()` leaves `T` unbound.
+- Type parameters go in brackets after the name. A bound goes in a `where`
+  clause or inline (`func f[T: Comparable[T]]`); both work.
+- A generic class instance gets its type from an annotation
+  (`let s: Stack[int] = Stack();`) or explicitly (`Stack[int]()`). Type
+  arguments are part of the type: a `Box[A]` is not a `Box[B]`.
 
 ## Union types
 
@@ -440,6 +427,22 @@ The verb goes **before** the parameter name; the call site repeats it for
 | `f(borrow c: Conn)` | `f(borrow c)` | explicit borrow (prefix form) |
 | `f(excl borrow p: Point)` | `f(p)` | exclusive borrow of a struct or `unique` value |
 
+The acknowledgment may also be grouped among the arguments, `f(xs, edits(xs))`: the same thing as `f(edits: xs)`. A named
+argument takes the grouped form (`fill(src = b, dst = a, edits(a))`); `edits: dst = a` is a syntax error. A `requires`
+clause states a verb or a no-overlap contract after the parameters; a verb contract IS the parameter's verb, and a
+`distinct` contract needs a `distinct(...)` acknowledgment naming the arguments at every call (compilation §3-2.4.10):
+
+```loup
+func copyInto(dst: Buffer, src: Buffer) requires edits(dst), distinct(dst, src): void { ... }
+copyInto(edits: a, b, distinct(a, b));                       # or: copyInto(a, b, edits(a), distinct(a, b))
+copyInto(edits: bufs[i], bufs[j], distinct(bufs[i], bufs[j]),
+         @unsafe("distinct: i != j, checked above"));        # two parts of one list cannot be proven
+```
+
+`copyInto(edits: a, a, distinct(a, a))` is `E_DISTINCT_ALIAS`; leaving the `distinct(...)` out is
+`E_REQUIRES_UNACKNOWLEDGED`. `distinct` stays an ordinary name elsewhere (`system.collections.distinct`); to pass the
+result of a function `distinct(a, b)` whose operands are the call's own arguments, parenthesise it.
+
 ```loup
 @mode(host.scripted)
 
@@ -492,7 +495,10 @@ println(kept.id);
 ```
 
 - Writes through `excl borrow` do not reach the caller under `loup run` in
-  1.25.1; use `edits` to change a caller's struct.
+  1.36.0; use `edits` to change a caller's struct.
+- One value passed as `edits` twice in one call (`f(edits: xs, edits: xs)`)
+  is `E_EDITS_ALIAS`; as `edits` and as a plain (read) argument,
+  `E_EDITS_READS_ALIAS`. Two different fields of one value are fine.
 - Receiver verbs go on methods: `pub reads func size(): int`,
   `pub takes func close(): int` (calling `close` consumes the object).
 
@@ -597,20 +603,25 @@ root
 ```
 
 - `weak` fields are declared `pub weak var f: T?` and assigned `Some(x)`.
-  Native builds lower `weak` and `unowned` as strong references in 1.25.1, so
-  cycles still leak there. `[weak self]` capture lists work only in
-  `host.dual` and `host.native`.
+  Do not count on `weak` to break a cycle in a native build (partial there).
+  `[weak self]` capture lists work only in `host.dual` and `host.native`.
 - `shared class` (thread-shareable) requires every field to be Shareable:
   `string`, collections, ordinary classes and `Task` are not
   (`E_SHARED_FIELD_NOT_SHAREABLE`). Constructing one with `shared C(...)` fails
-  under `loup run` ("unsupported instruction: NewSharedObject").
+  under `loup run` (`Uncaught TypeError: unsupported instruction newsharedobject`).
+
+## Native builds and reference counting
+
+The native compilers insert every retain and release; there is nothing to
+write by hand. Since 1.36.0 they stop instead of guessing when they cannot
+type a value they must count (`internal compiler error [E_OWN_UNKNOWN_TYPE]`).
+That message, and the `E_OWN_*` findings of the toolchain's ownership
+verifier, report compiler bugs, not errors in your verbs; see
+[errors-and-diagnostics.md](errors-and-diagnostics.md#ownership-errors-from-native-builds).
 
 ## Not implemented
 
 - `arc let` / `arc var`: parse error (`expected ';'`) in every mode.
 - `E_BORROW_ESCAPE` and `E_SAFE_ALIAS_MUTABLE` are specified but not checked.
-- A `let` field of a class can still be reassigned in some paths; do not rely
-  on the compiler to enforce it.
-- `[1, 2] == [1, 2]` is `false` (element-wise equality is not implemented);
-  struct and enum `==` work.
+- Assigning a field of a struct held in a `let` binding is accepted.
 - `typeof` and `core.reflect` do not exist.

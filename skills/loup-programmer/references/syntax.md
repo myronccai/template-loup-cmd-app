@@ -1,4 +1,4 @@
-# Loup syntax reference (toolchain 1.25.1)
+# Loup syntax reference (toolchain 1.36.0)
 
 Every listing here runs with `loup run` and the block after it is its real
 output. Statements end with `;` in every listing; see "Statements" for why.
@@ -29,12 +29,12 @@ Reserved words (cannot name a variable, parameter, field, function or type):
 `abstract and as async atomic attempt await bnot borrow break catch class const
 consume continue defer del do dynamic edits else enum extern false final finally
 fn for from func gen global if implements import in instanceof interface is let
-lifetime local macro match modifier namespace new noescape nonlocal not onstack or
-override portal prefer pub reads requires return safe sealed shared shares static
+lifetime macro match namespace new noescape nonlocal not onstack or
+override portal pub reads requires return safe sealed shared shares static
 struct super suspend synchronized takes template this throw true try type typeof
 unique unreachable unsafe var volatile where while with yield Self`.
 Contextual (usable as names elsewhere): `self get set group excl concurrent arc
-operator spawn noreturn impossible box`.
+operator spawn noreturn impossible box local modifier prefer weak`.
 
 ## Literals and strings
 
@@ -54,7 +54,7 @@ println(ready);
 println(initial);
 println(header.len());
 println("tab\tquote\" backslash\\ smile \u{1F600}");
-println(r"C:\temp\new");
+println("C:\\temp\\new");
 ```
 
 ```text
@@ -68,7 +68,8 @@ tab	quote" backslash\ smile 😀
 C:\temp\new
 ```
 
-- Unicode escapes are `\u{...}` only. `r"..."` is a raw string.
+- Unicode escapes are `\u{...}` or `\uXXXX`. Raw strings `r"..."` are
+  specified but the self-hosted `loup run` does not parse them; escape `\\`.
 - `c"x"` is a `char`; `b"..."` is `bytes`.
 - A whole float prints without `.0` (`println(1.0)` prints `1`).
 
@@ -143,7 +144,7 @@ signed in
 - Directives take parenthesized headers and close with `{% end %}`:
   `{% for (x in xs) %}...{% end %}`, `{% if (c) %}...{% else %}...{% end %}`.
   `{% for x in xs %}` / `{% endfor %}` do not parse.
-- `html` fences do **not** escape values in 1.25.1 (a value of `"<b>x</b>"`
+- `html` fences do **not** escape values in 1.36.0 (a value of `"<b>x</b>"`
   is emitted raw): escape untrusted text yourself.
 - A bare opener without `(lang):(format)` renders wrongly; four-backtick
   nesting fails. Native builds refuse fences.
@@ -174,14 +175,19 @@ loup 1/6 port=8080 room=21.5
 - `const` needs a compile-time value; use `let` for anything computed at run
   time.
 - `T?` is `Option[T]`.
-- Primitive types: `int` (64-bit, wraps on overflow), `float` (64-bit),
-  `bool`, `string`, `char`, `bytes`, sized `int8 int16 int32 int64 uint8
-  uint16 uint32 uint64 float32`, and `Any`. Sized integers throw
-  `NumericOverflowError` when a result or an `as` conversion does not fit.
-  `bigint`, `decimal` and `complex64` are specified but poorly supported by
-  `loup run` in 1.25.1; test before using them.
-- Conversions: `n as float`, `x as int` (truncates), `str(v)`, `v.to_string()`,
-  `"42".toInt()`, `"2.5".to_float()`. `int(x)` and `float(x)` do not exist.
+- Primitive types: `int` (64-bit), `float` (64-bit), `bool`, `string`,
+  `char`, `bytes`, sized `int8 int16 int32 int64 uint8 uint16 uint32 uint64
+  float32`, and `Any`. Every integer type is checked: a result or an `as`
+  conversion that does not fit throws `NumericOverflowError`. `wrapping T`
+  (`let h: wrapping uint32 = 0;`) wraps instead; it does not mix with plain
+  `T` without `as`. `bigint` and `decimal` literals fail under `loup run`
+  (`unsupported constant`); `complex64` is specified but little tested.
+- Conversions: `n as float`, `x as int` (truncates a float), `n as uint8`
+  (checked), `str(v)`, `v.to_string()`, `"42".toInt()`, `"2.5".to_float()`.
+  `int.parse(s)` / `float.parse(s)` throw `ValueError` on bad text.
+  `int(x)`, `float(x)`, `uint8(x)` do not compile (`'int' is not callable`). A non-literal `int` does not convert
+  implicitly to another integer type (`E_NUMERIC_TYPE_MISMATCH`); literals
+  adapt (`let b: uint8 = 200;`, but `300` is `E_LITERAL_OVERFLOW`).
 
 ## Operators
 
@@ -191,19 +197,23 @@ loup 1/6 port=8080 room=21.5
 | `/` | division; on `int` truncates toward zero (`-7 / 2` is `-3`) |
 | `//` | floor division (`-7 // 2` is `-4`) |
 | `%` | remainder, sign of the dividend (`-7 % 2` is `-1`) |
-| `== != < <= > >=` | comparison (strings compare by value) |
+| `== != < <= > >=` | comparison: strings, collections, structs, tuples and enums by value, classes by identity (or their own `==`) |
 | `and or not`, `&& \|\| !` | logical; both spellings are accepted |
 | `& \| ^ bnot << >>` | bitwise |
-| `in`, `not in` | membership in lists, dicts (keys), sets, strings |
+| `in`, `not in` | membership; specified, but the self-hosted `loup run` / `loup check` do not parse it: use `xs.contains(v)`, `d.containsKey(k)` |
 | `is`, `as` | type test and conversion (`v is string`, `a as int`) |
 | `??` | Option default: `opt ?? fallback` |
 | `?.` | Option chaining: `user?.email` |
-| postfix `?` | propagate an `Err` from a `Result` (only in a function returning `Result`; never apply it to an `Option`, see [errors-and-diagnostics.md](errors-and-diagnostics.md#option-and-result)) |
+| postfix `?` | propagate an `Err` from a `Result` (only in a function returning `Result`; on an `Option` it is `E_PROPAGATE_NOT_RESULT`) |
+| postfix `!` | unwrap an `Option` / `Result`; `None` / `Err` panics (exit 1, not catchable) |
 | `+= -= *= /=` | compound assignment |
 
 There is no `++`/`--` and no `? :`. Integers and floats never mix:
-`1.5 + 2` is `E_NUMERIC_TYPE_MISMATCH`; write `1.5 + (2 as float)`.
-Integer division by zero throws `IntegerDivisionError`.
+`1.5 + 2` is `E_NUMERIC_TYPE_MISMATCH`; write `1.5 + (2 as float)`; nor do
+`int` and another integer width. Integer division by zero throws
+`IntegerDivisionError` (a constant zero divisor is `E_CONST_OVERFLOW`), and
+overflow throws `NumericOverflowError`. An assignment is a statement, not a
+value.
 
 ## Control flow
 
@@ -264,8 +274,11 @@ found 1,2
 ```
 
 - Every condition and `for` header is parenthesized.
-- `if` used as an expression needs an `else`; each branch's last expression is
-  its value.
+- `if` used as an expression needs an `else` (`E_IF_EXPR_NO_ELSE`); each
+  branch's last expression is its value, and every branch must end in one
+  (`E_BRANCH_NO_VALUE`).
+- `defer stmt;` or `defer { ... }` runs when the enclosing block ends (also
+  through `return`, `break` or an exception), the last `defer` first.
 - `a..b` counts `a` to `b - 1` and is allowed only as a loop source or in a
   comprehension, not as a value.
 - The `for (x in xs)` variable is immutable; write `for (var x in xs)` to
@@ -326,7 +339,8 @@ found ann
 - No parentheses around the scrutinee; arms are `pattern => expr,` and a block
   arm's last expression is its value.
 - Patterns: literals, `_`, bindings, enum variants (`Shape.Circle(r)` or just
-  `Circle(r)`), tuples, `Some(x)`/`None`, `Ok(v)`/`Err(e)`, union types
+  `Circle(r)`; one sub-pattern per payload field, `_` for the ones you skip, else
+  `E_MATCH_ARITY`), tuples, `Some(x)`/`None`, `Ok(v)`/`Err(e)`, union types
   (`int(n) =>`, `string(s) =>`), guards `x if (cond) =>`.
 - `match` must be exhaustive: `Non-exhaustive match: missing variants X`.
 - Not supported: or-patterns (`"a" | "b" =>`), `if let`, `switch`.
@@ -394,10 +408,11 @@ Hey, Cy
   module variable (otherwise `E_GLOBAL_MISSING`). Reading needs nothing.
 - Function types are written `fn(int, string): bool`.
 - `gen func ...: Iterable[T]` with `yield` defines a generator.
-- `async func f(): Task[T]` and `await` parse and run, but eagerly and in order
-  (no concurrency in 1.25.1). `await` is valid only in an `async func` or at
-  the top level of a script. `await group { a = spawn f(1); b = spawn f(2); }`
-  assigns to existing `var`s.
+- `async func f(): Task[T]` and `await` parse and run under `loup run`, but
+  eagerly and in order (no concurrency in 1.36.0). `await` is valid only in an
+  `async func` or at the top level of a script, and binds loosely: write
+  `let a = await t;` (or `(await t) + 1`), not `await t + 1`.
+  `await group { a = spawn f(1); b = spawn f(2); }` assigns to existing `var`s.
 
 ## Collections
 
@@ -421,7 +436,7 @@ var ages: dict[string, int] = {"ann": 31};
 ages["bob"] = 27;
 println(ages.get("ann") ?? 0);
 println(ages.get("zed").is_none());
-println("bob" in ages);
+println(ages.containsKey("bob"));
 for ((name, age) in ages.entries()) {
     println(i"{$ name $} is {$ age $}");
 }
@@ -466,7 +481,9 @@ seven
 - Out-of-range indexes throw `IndexError`. Negative indexes count from the end.
 - Dicts keep insertion order. A literal's values must share one type; annotate
   `dict[string, Any]` for mixed values.
-- `[1, 2] == [1, 2]` is `false` in 1.25.1; compare element by element.
+- `==` compares collections by their elements: `[1, 2] == [1, 2]` and
+  `{"a": [1]} == {"a": [1]}` are `true`; `contains`, `index_of` and dict keys
+  use the same equality.
 - More helpers (`sortBy`, `groupBy`, `zip`, `sum`, `distinct`, ...) are in
   `system.collections` ([stdlib.md](stdlib.md)).
 
@@ -577,8 +594,7 @@ These come from other languages and do not parse or do not exist:
 `x ? a : b`, `elif`, `switch`, `case`, `i++`, `null`/`nil`/`undefined`,
 `if let`, `while let`, `"{x}"` / `f"..."` / `` `${x}` `` interpolation,
 `catch (e: T)`, `catch (e)`, `except`, `self.x` (use `this.x`; Stage0 tolerates `self`),
-`len(x)`, `int(x)`, `float(x)`, `import x.*`, `use`, `export`, `pub use`,
-`f(*args)` at a call, `arc let`, `typeof x`, `@volatile`, `panic(...)` outside
-freestanding. `x instanceof T` is in the grammar but **crashes the 1.25.1
-parser** (a Rust panic, exit 101): write `x is T`. `defer` parses but its body
-never runs: use `try { ... } finally { ... }`.
+`len(x)`, `import x.*`, `use`, `export`, `pub use`,
+`f(*args)` at a call, `arc let`, `typeof x`, `x instanceof T` (write
+`x is T`), `@volatile`. Specified but not parsed by the self-hosted
+`loup run`: `x in xs` (write `xs.contains(x)`) and `r"..."` raw strings.

@@ -1,16 +1,16 @@
 ---
 name: loup-programmer
-description: Writes, reviews, debugs and explains code in the Loup programming language (toolchain 1.25.1). Chooses the execution mode and file extension, applies Loup's syntax, ownership and error-handling rules, and verifies the result with the loup CLI. Use for any task that involves Loup source files (.lpscr, .loup, .lphc, .lpweb, .lpfree), .lppkg manifests, @mode(...) directives, or the loup / loup-bootstrap commands.
+description: Writes, reviews, debugs and explains code in the Loup programming language (toolchain 1.36.0). Chooses the execution mode and file extension, applies Loup's syntax, ownership and error-handling rules, and verifies the result with the loup CLI. Use for any task that involves Loup source files (.lpscr, .loup, .lphc, .lpweb, .lpfree), .lppkg manifests, @mode(...) directives, or the loup / loup-bootstrap commands.
 ---
 
 # Loup programmer
 
 Loup is a statically typed language with Python-like scripting, ARC memory
-management in every mode, ownership verbs, and six execution modes (scripts,
-hosted programs, native binaries, Wasm, bare metal). This skill describes
-**Loup 1.25.1** as the toolchain actually behaves. Where the specification
-describes something the toolchain does not implement, this skill says so.
-Trust `loup run` and `loup check` over any document, including this one.
+management in every mode, ownership verbs, and seven execution modes (scripts,
+hosted programs, native binaries, Wasm, bare metal, portable libraries). This
+skill describes **Loup 1.36.0** as the toolchain actually behaves. Where the
+specification describes something the toolchain does not implement, this skill
+says so. Trust `loup run` and `loup check` over any document, including this one.
 
 Loup is not Rust, Python, TypeScript or Go. Code that looks right in those
 languages usually does not compile. Read section 3 before writing any code.
@@ -34,9 +34,18 @@ or `%LOCALAPPDATA%\Programs\Loup` and adds it to PATH):
 ```sh
 curl -fsSL https://github.com/code-craft-ai-company/loup-releases/releases/latest/download/loup-install.sh | sh    # Linux, macOS
 irm https://github.com/code-craft-ai-company/loup-releases/releases/latest/download/loup-install.ps1 | iex        # Windows PowerShell
-curl -fsSL https://github.com/code-craft-ai-company/loup-releases/releases/latest/download/loup-install.sh | sh -s -- --version 1.25.1   # pin a version
+curl -fsSL https://github.com/code-craft-ai-company/loup-releases/releases/latest/download/loup-install.sh | sh -s -- --version 1.36.0   # pin a version
 loup --version
 ```
+
+These install **Loup Lite**, the free public edition: the toolchain, the
+standard library and, of the `loup.crypto` package, only its hash functions
+(`from loup.crypto.hash.sha256 import (...)`). **Loup Full** (customers, from
+https://code-craft.ai/loup/download) adds the other packages: the rest of
+`loup.crypto` and the `loup.httpd` web server (preview). The installers take
+`--edition full` only with a `--base-url`. A Lite install cannot import a
+Full-only module (`unresolved package import`). `loup.ui` (the UI toolkit) is
+in no edition yet.
 
 `loup-lang.org` does not exist; never point users to it. Builds are not
 notarized: after a browser download on macOS run
@@ -45,23 +54,25 @@ notarized: after a browser download on macOS run
 ## 1. Choose a mode and a file extension
 
 Every file starts with `@mode(...)` as its first token (only comments may come
-before it). The extension must match the mode (ruling MODE-3).
+before it). The directive decides the mode; the extension is a convention
+(use the one in the table), with one rule: a `.loup` file is never
+`freestanding` (ruling EXT-1).
 
 | `@mode(...)` | Extension | Entry point | Use it for | Run it today |
 |---|---|---|---|---|
 | `host.scripted` | `.lpscr` | top-level statements | scripts, tools, glue, tests | `loup run x.lpscr` |
-| `host.dual` | `.loup` | `func main()` | programs and libraries (the `loup init` default) | `loup run src/main.loup`; `loup build` → Wasm |
-| `host.native` | `.lphc` | `func main()` | AOT native binaries, `unique class`, `asm` | `loup run x.lphc`; `loup build --target native` (Linux x86-64) |
-| `web.scripted` | `.lpweb` | (browser, planned) | nothing yet: no browser runtime exists | `loup run` runs it on the host |
-| `web.compiled` | `.lpweb` | `func main()` under `loup run` | Wasm modules; cannot import any stdlib module (`E_COMPILED_IMPORT_SCRIPTED`) | `loup build --target browser` → bare `.wasm` |
-| `freestanding` | `.lpfree` | `@entry` function | kernels, firmware | `loup check` anywhere; builds on Linux only |
+| `host.dual` | `.loup` | `func main()` | programs and libraries (the project scaffold's mode) | `loup run src/main.loup`; `loup build` → native binary |
+| `host.native` | `.lphc` | `func main()` | AOT native binaries, `unique class`, `asm`, `Volatile[T]` | `loup run x.lphc`; `loup build` |
+| `web.scripted` | `.lpweb` | top-level statements | browser pages: `<script type="text/loup">` on `loup-rt.wasm` + `loup-web.js` (Loup source tree, `source/testsites/`; not in a release archive) | in a page via the browser runtime; `loup run` runs it on the host |
+| `web.compiled` | `.lpweb` | `func main()` under `loup run` | Wasm modules; cannot import any stdlib module (`E_COMPILED_IMPORT_SCRIPTED`) | `loup-bootstrap build --target browser` → bare `.wasm` |
+| `freestanding` | `.lpfree` | `@entry` function | kernels, firmware | `loup check` anywhere; builds on Linux |
+| `portable` | `.loup` | none (a library) | pure code compiled in each importer's mode | imported from the other modes |
 
 - Default choice: a one-file tool is `host.scripted` (`.lpscr`); a project is
   `host.dual` (`.loup`); use `host.native` only when you need its features.
-- **Only these six names exist.** `@mode(scripted)`, `@mode(compiled)`,
-  `@mode(native)` (retired in v1.17) and misspellings are silently treated as
-  `host.scripted`: an AOT `main()` never runs and the program exits 0 with no
-  output. If a program prints nothing, check the mode line first.
+- **Only these seven names exist.** `@mode(scripted)`, `@mode(compiled)`,
+  `@mode(native)` (retired in v1.17) and misspellings are `E_MODE_UNKNOWN`
+  (for a retired name the note gives the current spelling).
 - AOT modes (`host.dual`, `host.native`, `web.compiled`) allow only
   declarations and `const`/`let` initializers at module scope; statements go in
   `main()`.
@@ -132,8 +143,9 @@ func kmain(): void {
 }
 ```
 
-A project: `loup init demo` writes `demo/demo.lppkg` (TOML), `demo/src/main.loup`
-(`@mode(host.dual)`) and an empty `demo/tests/`.
+A project: `loup-bootstrap init demo` writes `demo/demo.lppkg` (TOML, default
+delivery `native`) and `demo/src/main.loup` (`@mode(host.dual)`). Add a `tests/`
+directory yourself.
 
 ## 3. Rules that differ from the languages you know
 
@@ -197,6 +209,21 @@ apples=7 total=9 (1 bad line(s))
 
 1. Comments are `#` (and `##` for doc comments). **`//` is floor division**, not a comment. Avoid `/* */`.
 2. End statements with `;`. Newlines also end statements, but a line that starts with `(`, `[` or `with` continues the previous expression.
+   **One statement per line.** Every statement gets a line of its own, and so does the body of every block: put the
+   statements of a `{ ... }` on the lines after its opening brace, and the closing brace on its own line (`} else {`,
+   `} catch (...) {` and `} finally {` share the brace's line). Debuggers, coverage tools and stack traces identify a
+   statement by its line, so two statements on one line cannot be told apart. `loup-fmt` splits them and
+   `loup-fmt --check` rejects them. A single expression is not a statement: `func(x: int) => x * 2`, a match arm's `=> e`
+   and an `if` expression's `{ "big" }` value may stay on one line.
+
+   ```loup
+   if (n > 0) {
+       println("positive");
+   } else {
+       println("not positive");
+   }
+   ```
+   Not `if (n > 0) { println("positive"); } else { println("not positive"); }`, and not `let a = 1; let b = 2;` on one line.
 3. Conditions take parentheses: `if (x > 0) {`, `} else if (y) {`, `while (ok) {`, `for (x in xs) {`, `for (i in 0..n) {`. There is no `elif`, `switch` or `++`/`--`.
 4. Functions are `func name(a: int, b: string = "x"): int { ... }`. Not `fn`, `def`, `function`, and no `->`. `fn(int): int` exists only as a function type. Lambdas: `func(x: int): int { return x * 2; }` or `func(x: int) => x * 2`.
 5. `let` is immutable, `var` mutable, `const` compile-time only (`const LIMIT: int = 4 * 8;`; a runtime value is `E_CONST_NOT_EVALUABLE`). To assign a loop variable write `for (var x in xs)`.
@@ -207,30 +234,30 @@ apples=7 total=9 (1 bad line(s))
 **Values and types**
 
 9. Interpolation needs the `i` prefix and `{$ ... $}`: `i"Hi {$ name $}"`. `"Hi {name}"` prints the braces literally. `"n=" + 5` is an error: use `i"n={$ n $}"`, `str(n)` or `n.to_string()`.
-10. No implicit int/float mixing: `1.5 + (n as float)`. On ints `/` truncates toward zero and `//` floors. `int` overflow wraps silently.
-11. No `null`/`nil`: use `Option[T]` (`T?`), `Some(x)`, `None`, `x ?? default`, `x?.field`. `Result[T, E]` with `Ok(v)` / `Err(e)` and postfix `?`. Use `?` only on a `Result`: on an `Option` inside a Result-returning function it compiles and turns `None` into `Err(None)`.
-12. Option/Result methods are snake_case: `unwrap()`, `expect(msg)`, `unwrap_or(d)`, `is_some()`, `is_none()`, `is_ok()`, `is_err()`, `map(f)`, `map_err(f)`, `unwrap_err()`. `isSome` does not compile; `unwrapOr` and `ok()` fail at run time.
-13. Built-in functions: `print`, `println` (exactly one argument), `printErr`, `str`, `repr`, `exit(code)`, `readText`, `writeText`, `exists`, `exec`, `args`, `env`. There is no `len(x)`, `int(x)` or `float(x)`: use `x.len()`, `"42".toInt()` (returns 0 on bad input; use `system.text.parseInt` to validate), `n as float`.
-14. Lists, dicts, sets, tuples and structs are values: `var b = a;` copies. Class instances are shared references (ARC).
-15. Collections: `xs.push(v)`, `xs.len()`, `xs.pop()`, `xs.contains(v)`, `xs.map(f)`, `xs.filter(f)`, `xs.join(", ")`, `xs.sort(func(a: int, b: int): int { return a - b; })` (a comparator is required). `d.get(k)` returns an Option; `d[k]` throws `KeyError` when missing.
+10. No implicit numeric conversion: `1.5 + (n as float)`, and an `int` value into a `uint8` place needs `as uint8` (`E_NUMERIC_TYPE_MISMATCH`; literals adapt). On ints `/` truncates toward zero and `//` floors. Integer arithmetic is checked in every mode: overflow or an `as` that does not fit raises `NumericOverflowError`, a zero divisor `IntegerDivisionError`. For modular arithmetic declare the type `wrapping T` (`let h: wrapping uint64 = ...`) or use `T.wrappingAdd(a, b)` / `T.checkedAdd(a, b)` (an `Option`).
+11. No `null`/`nil`: use `Option[T]` (`T?`), `Some(x)`, `None`, `x ?? default`, `x?.field`. `Result[T, E]` with `Ok(v)` / `Err(e)` and postfix `?`, which works only on a `Result` (on an `Option` it is `E_PROPAGATE_NOT_RESULT`). Postfix `x!` unwraps an `Option` or `Result` and panics on `None`/`Err` (not catchable); `x.unwrap()` throws the catchable `UnwrapError`.
+12. Option/Result methods are snake_case: `unwrap()`, `expect(msg)`, `unwrap_or(d)`, `is_some()`, `is_none()`, `is_ok()`, `is_err()`, `map(f)`, `map_err(f)`, `unwrap_err()`. `isSome`, `unwrapOr` and `ok()` do not compile (`has no method`).
+13. Built-in functions: `print`, `println` (exactly one argument), `printErr`, `str`, `repr`, `exit(code)`, `readText`, `writeText`, `exists`, `exec`, `args`, `env`. There is no `len(x)`; do not use `int(x)` / `float(x)` (the toolchains disagree on them): use `x.len()`, `n as float`, `int.parse(s)` (throws `ValueError`), `system.text.parseInt(s)` (a `Result`) or `"42".toInt()` (returns 0 on bad input).
+14. Lists, dicts, sets, tuples and structs are values: `var b = a;` copies. Class instances are shared references (ARC). `==` compares values: collections by their elements (`[1, 2] == [1, 2]` is `true`), structs field by field, classes by identity unless the class `implements Equatable[T]` with an `operator func ==`, which then also applies inside lists, dict keys, tuples and payloads.
+15. Collections: `xs.push(v)`, `xs.len()`, `xs.pop()`, `xs.contains(v)`, `xs.map(f)`, `xs.filter(f)`, `xs.join(", ")`, `xs.sort(func(a: int, b: int): int { return a - b; })` (a comparator is required). `d.get(k)` returns an Option; `d[k]` throws `KeyError` when missing. Test membership with `xs.contains(v)` / `d.containsKey(k)`: the `in` operator and `r"..."` raw strings are in the specification but the self-hosted `loup run` / `loup check` (Linux x86-64) do not parse them.
 
 **Classes and ownership**
 
 16. Fields need `let` or `var` and are private to the class unless `pub`: `pub var count: int = 0;`.
-17. The constructor is `new(name: string) { this.name = name; }` (one per class); create objects with `Point(1, 2)` (Loup style has no `new` at the call; Stage0 happens to accept `new Point(...)`). Without `new(...)` the class gets a constructor taking its fields: `Point(x = 1, y = 2)`. Write `this.x`, not `self.x`. `super(args)` and `super.m()` work.
-18. Mark every redefinition of an inherited method `override` (1.25.1 requires it even when implementing an abstract method). Abstract methods with a non-`void` return type do not compile in 1.25.1: use an `interface` instead.
+17. The constructor is `new(name: string)`, whose body assigns the fields (`this.name = name;`, one statement per line; one constructor per class); create objects with `Point(1, 2)` (Loup style has no `new` at the call; Stage0 happens to accept `new Point(...)`). Without `new(...)` the class gets a constructor taking its fields: `Point(x = 1, y = 2)`. Write `this.x`, not `self.x`. `super(args)` and `super.m()` work.
+18. Mark every redefinition of an inherited method `override` (`E_OVERRIDE_REQUIRED`). `abstract class` with `abstract func area(): float;` works; constructing the abstract class itself is `E_ABSTRACT_INSTANTIATION`.
 19. A method that assigns a `var` field must be `modifier`. Calling a `modifier` method, or assigning a field, from outside the class needs `safe { ... }` or an enclosing `safe func`. Changing an object received as a parameter needs both `edits` on the parameter and a safe context.
 20. Parameters are read-only (`reads`) by default. To change the caller's list, struct or object declare `edits xs: list[int]` and call `f(edits: xs)`. `takes` consumes the argument (`f(takes: c)`; using `c` afterwards is `E_USE_AFTER_TAKE`). `shares` is acknowledged as `f(shares: c)`.
 21. `unique let a = Obj();` gives single ownership: `let b = a;` moves it. `unique class` is accepted only in `host.native` and `freestanding`.
 
 **Errors, modules, generics**
 
-22. `throw ValueError("bad");` and `try { ... } catch (IoError as e) { ... } catch (A | B as e) { ... } finally { ... }`. Not `catch (e: IoError)`. The class is `IoError`, not `IOError` (the runtime raises it; you cannot construct it). Declare missing ones: `class ParseError : Exception {}`. Read `e.message`.
-23. Hosted code cannot call `panic(...)` (undefined); throw an exception. `defer` parses but does not run in 1.25.1: use `try { ... } finally { ... }`.
+22. `throw ValueError("bad");` and `try { ... } catch (IoError as e) { ... } catch (A | B as e) { ... } finally { ... }`. Not `catch (e: IoError)`. The class is `IoError`, not `IOError`. Declare missing ones: `class ParseError : Exception {}`. Read `e.message`; `str(e)` renders `ParseError(message: "...", cause: none)`.
+23. `panic("msg")` and a reached `unreachable` print `panic: msg` and exit 1; no `catch` intercepts them. Use exceptions for errors a caller may handle. `defer stmt;` (or `defer { ... }`) runs at the end of the enclosing block, last one first, also when an exception leaves it.
 24. Import lists need parentheses: `from core.math import (sqrt, floor as fl);`, or `import core.math as m;`. No wildcard, `use` or `export`. Mark functions, classes and constants `pub` to import them from another module.
 25. Generics use brackets: `func first[T](xs: list[T]): Option[T]`, `class Box[T]`, `dict[string, int]`. Put bounds in a `where` clause: `func max_of[T](xs: list[T]): T where T: Comparable[T]`.
 26. A closure that assigns an outer variable starts with `nonlocal x;` (enclosing function) or `global x;` (module variable).
-27. `async func f(): Task[int]` and `await` exist, but calls run eagerly and sequentially in 1.25.1, and native builds refuse `async`. Do not rely on concurrency.
+27. `async func f(): Task[int]` and `await` exist, but under `loup run` calls run eagerly and sequentially. A native `loup build` refuses `async` (`E-BUILD-NATIVE`) unless you build with `--runtime libos` (Linux x86-64). Do not rely on concurrency.
 
 Full syntax: [references/syntax.md](references/syntax.md). Types and ownership:
 [references/types-and-ownership.md](references/types-and-ownership.md).
@@ -239,32 +266,43 @@ Full syntax: [references/syntax.md](references/syntax.md). Types and ownership:
 
 ```sh
 loup run app.lpscr arg1 arg2         # run any single file (a .loup/.lphc file's main() is called)
-loup run --allow-net server.lpscr    # run grants fs, proc and entropy by default; net needs a flag
-loup init demo                       # new project (demo.lppkg, src/main.loup, tests/)
+loup run --deny-all --allow-fs t.lpscr   # run grants fs, proc and entropy by default
+loup-bootstrap init demo             # new project (demo.lppkg, src/main.loup)
 loup check                           # in the project directory: type-check the entry and its imports
-loup test                            # run *_test.loup / *_test.lpscr files: func test_*(): void
+loup test                            # run the project's *_test.lpscr files: func test_*(): void
 loup test --file add_test.lpscr      # test one file without a manifest
-loup build                           # Wasm: build/<name>.wasm; run with loup-launcher --run-bare (see the caveat below)
-loup build --target native -o app    # native binary: Linux x86-64 (needs clang); macOS is a preview
+loup build                           # native binary ./<name> (the default delivery; needs clang)
+loup-bootstrap build --target cli    # Wasm: build/<name>.wasm; run with loup-launcher --run-bare
+loup run --record=run.ltrace app.lpscr   # record a run; replay it with loup debug (see below)
 ```
 
-- Which binary: on Linux x86-64 `loup` is the self-hosted driver and refuses
-  `check`; use `loup-bootstrap check`, `loup-bootstrap init` and
-  `loup-bootstrap build` (Wasm) there. On macOS, Windows and Linux arm64 `loup`
-  is `loup-bootstrap`, so both names work.
-- Wasm builds are experimental: a `.wasm` that uses `i"..."` interpolation,
-  `//` or `for await` builds but traps at run time, although `loup run`
-  executes the same code. Run the built module before you report success.
+- Which binary: on Linux x86-64 `loup` is the self-hosted toolchain (`run`,
+  `check`, `test`, `build`, `fmt`, `doc`, `debug`, `mcp`); `init`, `repl`,
+  `bench` and Wasm builds are `loup-bootstrap` only. On macOS, Windows and
+  Linux arm64 `loup` is `loup-bootstrap`, so both names work.
+- Networking: the self-hosted `loup run` has no network host (even with
+  `--allow-net`); run network code with `loup-bootstrap run --allow-net` or
+  build it.
+- Wasm builds are experimental: a `.wasm` that uses `i"..."` interpolation
+  builds but traps at run time, although `loup run` executes the same code.
+  Run the built module before you report success.
 - `loup check` only works inside a project (a lone file gives
   `E-CHECK-MANIFEST`) and only checks files reachable by imports from
   `[build] entry`. Check a lone file with `loup run`.
 - Write the code, run it, read the first diagnostic, fix, repeat. Parse errors
   stop the run before type checking, so new errors can appear after you fix
   them.
-- Tests: put `func test_name(): void { ... }` in a `*_test` file and assert
-  with `from debug.assert import (expect, expectEq);`. A test in `tests/`
-  imports project code with `from ..src.module import (name);`; a test next to
-  the code in `src/` imports it directly.
+- Tests: put `func test_name(): void { ... }` in a `*_test.lpscr` file
+  (`@mode(host.scripted)`) next to the code in `src/`, import the code
+  directly (`from words import (count_words);`) and assert with
+  `from debug.assert import (expect, expectEq);`. That layout works with both
+  test runners; a test under `tests/` needs `from src.words import (...)` for
+  the self-hosted `loup test` but `from ..src.words import (...)` for
+  `loup-bootstrap test`.
+- Time-travel debugging: `loup run --record=x.ltrace` writes a trace;
+  `loup trace info x.ltrace`, `loup debug replay x.ltrace app.lpscr`,
+  `loup debug --dap` (an editor) and `loup mcp` (an MCP server for agents) read
+  it. They ship with the self-hosted toolchain (Linux x86-64) in both editions.
 
 Details: [references/modes-and-projects.md](references/modes-and-projects.md).
 
@@ -284,8 +322,17 @@ main.lpscr:3:4: error[E0001]: E_CONDITION_PARENS: the condition of `if` must be 
   gutter, carets). Add `--no-color`; `--format short` gives one line each;
   `--format json` one JSON object per line.
 - An uncaught exception exits 1 and prints `Uncaught ValueError: message`
-  followed by `  at func (file:line:col)` frames.
+  followed by `  at func (file:line:col)` frames (a native binary prints
+  `ValueError: message` only).
 - Warnings (`W_...`) print after the program output and do not fail the run.
+- `internal compiler error [E_OWN_UNKNOWN_TYPE]: ownership decision ...` (from a
+  native `loup build`) is a gap in the compiler's typing, not an error in your
+  program: the native build stops rather than guess at reference counting.
+  `loup run` still runs the program. Report it with the full message (it
+  names the function, block and the instruction that made the value). Giving
+  that value an explicit type annotation may avoid it; `LOUP_OWN_UNKNOWN=report`
+  in the build's environment builds anyway (it prints an `[own-unknown]` line per
+  such decision and decides as before).
 
 Most frequent fixes:
 
@@ -293,7 +340,12 @@ Most frequent fixes:
 |---|---|
 | `E_CONDITION_PARENS` | wrap the `if`/`while`/`for` condition in `( )` |
 | `expected expression` / ``expected `;` `` at `//`, `?`, `->`, `fn` | use `#` comments, `if` expressions, `func name(): T` |
-| `E_NUMERIC_TYPE_MISMATCH` | convert with `as float` / `as int` |
+| `E_NUMERIC_TYPE_MISMATCH` | convert with `as float` / `as int` / `as uint8` |
+| `Uncaught NumericOverflowError` | the value does not fit; widen the type, or declare it `wrapping T` |
+| `E_LITERAL_OVERFLOW` | the literal does not fit the declared type |
+| `E_IF_EXPR_NO_ELSE` / `E_BRANCH_NO_VALUE` | give the `if` expression an `else`; end every branch in a value |
+| `E_MATCH_ARITY` | one sub-pattern per payload field: `R(w, _)` |
+| `E_PROPAGATE_NOT_RESULT` | `?` on an `Option`: use `??` or `match` (return `Err(...)` from the `None` arm) |
 | `E_BARE_FIELD` | declare the field `let` or `var` |
 | `member 'x' of class 'P' is private` | add `pub` to the field |
 | `E_MODIFIER_REQUIRED` | add `modifier` to the method that writes `this.field` |
@@ -301,78 +353,94 @@ Most frequent fixes:
 | `E_READS_MUTATION` | declare the parameter `edits` and call `f(edits: x)` |
 | `E_VERB_REQUIRED` / `E_VERB_MISMATCH` | write the parameter's verb at the call: `f(edits: x)`, `f(takes: x)` |
 | `E_USE_AFTER_TAKE` / `E_USE_AFTER_MOVE` | use the new owner, or do not consume the value |
-| `expected RParen, found Colon` in `catch` | `catch (IoError as e)` |
-| `expected LParen, found Identifier` after `import` | `import (a, b);` |
+| `expected ')', found ':'` in `catch` | `catch (IoError as e)` |
+| `expected '(', found identifier` after `import` | `import (a, b);` |
 | `E_TOPLEVEL_CONTROL_AOT` | move the statement into `main()` |
 | `E_MAIN_SIGNATURE` | `func main(): int` with no parameters; use `runtime.args()` |
 | `has no method 'isSome'` | snake_case: `is_some()`, `unwrap_or()` |
 | `Non-exhaustive match: missing variants X` | add the arm or `_ =>` |
 | `E_OVERRIDE_REQUIRED` | add `override` |
 | `` `type` is a reserved word `` | rename the binding |
-| program prints nothing, exit 0 | the `@mode(...)` name is wrong; use a current name |
+| `E_MODE_UNKNOWN` | a retired or misspelled mode name; use one of the seven |
+| `expected ')', found 'in'` / `found string literal` | write `xs.contains(v)`; drop the `r` prefix and escape `\\` |
 
 More, with real output for each: [references/errors-and-diagnostics.md](references/errors-and-diagnostics.md)
 and [references/common-mistakes.md](references/common-mistakes.md).
 
-## 6. Do not generate these: they do not exist in 1.25.1
+## 6. Do not generate these: they do not exist in 1.36.0
 
 Language features that are specified but not implemented (or broken):
 
-- `arc let` / `arc var` (parse error), `if let`, or-patterns in `match`,
-  call-site spread `f(*xs)` (literal spread `[0, *xs]` works), `typeof`,
-  `instanceof` (crashes the parser; use `is`).
-- `panic(...)` in hosted code (undefined; throw instead), `@volatile`
-  (use `Volatile[T]` or a `volatile borrow` parameter), `@unsafe(reason: "...")`
-  (write `@unsafe("...")`).
-- Working `defer` (accepted, never runs; do not rely on it), real `async`
-  concurrency (runs eagerly), `for concurrent`, `shared C(...)` under
-  `loup run`, `weak` references (partial; lowered as strong natively).
-- Wasm output for code that uses `i"..."`, `//` or `for await` (traps at run
-  time), and standard-library imports from `web.compiled` files.
-- HTML auto-escaping in `html` template fences (output is raw), element-wise
-  `==` on lists (`[1, 2] == [1, 2]` is `false`), overflow traps (`int` wraps).
+- `arc let` / `arc var`, `if let`, or-patterns in `match`, call-site spread
+  `f(*xs)` (literal spread `[0, *xs]` works), `typeof`, `instanceof` (all parse
+  errors; test types with `is`).
+- On the self-hosted `loup run` / `loup check` (Linux x86-64): the `in` /
+  `not in` operators and `r"..."` raw strings (parse errors; use
+  `contains` / `containsKey` and escaped strings). `loup-bootstrap` accepts both.
+- `@volatile` (use `Volatile[T]` or a `volatile borrow` parameter),
+  `@unsafe(reason: "...")` (write `@unsafe("...")`).
+- Real `async` concurrency (runs eagerly; native only with `--runtime libos`),
+  `shared C(...)` under `loup run`, `weak` references in native builds
+  (partial), `bigint` / `decimal` literals under `loup run` (`unsupported
+  constant`).
+- `e.kind()` on an enum value: `loup run` answers the variant name, but it is
+  not in the specification yet and a native build refuses it. Use `match`.
+- Wasm output for code that uses `i"..."` (traps at run time), and
+  standard-library imports from `web.compiled` files.
+- HTML auto-escaping in `html` template fences (output is raw).
 
 Standard library modules with no implementation (importing one is a compile error):
 `loup.cli`, `loup.config`, `core.reflect`, `core.inspect`, `core.serialization`,
 `net.tls`, `net.dns`, `net.ws`, any HTTP client (`net.http` is a server only),
-every `sync.*` module, `thisapp`, every `web.*` and `ui.*` module,
+every `sync.*` module but `sync.channel` and `sync.semaphore`, `thisapp`,
+every `web.*` and `ui.*` module but the browser runtime's five (below),
 `native.{simd,ffi,mem,gpu,webgpu,hal,tpu,window,audio}`, `lang.interop.*`,
 `lang.macro`, `loup.tensor`, `loup.autodiff`, `debug.browser`, and the packages
-`loup.http`, `loup.schema`, `loup.cache`, `loup.ai`, `loup.queue`. JSON is
-`system.json` (there is no `data.json`).
+`loup.http`, `loup.schema`, `loup.cache`, `loup.ai`, `loup.queue`, `loup.ui`.
+JSON is `system.json` (there is no `data.json`).
 
-Tooling that does not exist: a browser runtime (`loup-rt.js`, DOM access,
-reactive UI, Web Components, workers), `loup serve`, `loup lsp`, `loup pkg`,
-`loup add`, `loup publish`, a package registry, and `loup doc` outside Linux
-x86-64. `loup install` fails once a project has dependencies.
+A browser runtime exists in the Loup source tree, not in a release archive:
+`loup-rt.wasm` + `loup-web.js` (`source/testsites/`) run `web.scripted` code in
+a page with `web.dom`, `web.storage`, `web.js`, `web.components` and `ui.web`
+(The Loup Web Book, Chapter 1). Use one entry script per page, and check a
+script on the host when it prints nothing: it does not report type errors.
 
-When a user asks for one of these, say it is not available in Loup 1.25.1 and
+Tooling that does not exist: `loup-rt.js` for `web.compiled` builds,
+`@webcomponent`, `extern js`, workers, `loup serve`, `loup lsp`, `loup pkg`,
+`loup add`, `loup publish`, a package registry (dependencies are path
+dependencies), Wasm builds from the self-hosted `loup build`, and `loup doc`,
+`loup debug` or `loup mcp` outside Linux x86-64.
+
+When a user asks for one of these, say it is not available in Loup 1.36.0 and
 offer what exists. Full list: [references/stdlib.md](references/stdlib.md).
 
 ## 7. Before you finish
 
-- [ ] The first line of every file is `@mode(...)` with one of the six current
-      names, and the extension matches it.
+- [ ] The first line of every file is `@mode(...)` with one of the seven current
+      names, and the extension is the conventional one.
 - [ ] You ran the code: `loup run <file>` exits 0 with the expected output, or
       `loup check` and `loup test` pass in the project. Paste real output; do not
       predict it.
 - [ ] AOT files have `func main()` (no parameters, `void` or `int`) and no
       top-level statements.
+- [ ] One statement per line, block bodies on their own lines (`loup-fmt --check` passes).
 - [ ] No foreign syntax: `//` comments, `? :`, `fn`/`->`, `self.`, `null`,
       `len(x)`, `catch (e: T)`, `"{x}"` without `i`, import lists without
-      parentheses, `elif`, `++`.
+      parentheses, `elif`, `++`, `x in xs`.
 - [ ] Every mutation is declared: `var` fields, `modifier` methods, `safe { }`
       at call sites, `edits`/`takes` on parameters and at calls.
+- [ ] Integer code cannot overflow silently: values that may not fit are
+      checked or declared `wrapping T`.
 - [ ] No absent module, retired mode name or planned feature from section 6.
-- [ ] If you explain a limitation (native builds on macOS, browser output,
-      async), say it is the 1.25.1 state, not the language design.
+- [ ] If you explain a limitation (native builds off Linux x86-64, browser
+      output, async), say it is the 1.36.0 state, not the language design.
 
 ## Reference files
 
 - [references/syntax.md](references/syntax.md): complete syntax with runnable examples.
 - [references/modes-and-projects.md](references/modes-and-projects.md): modes, extensions, entry points, manifests, CLI, tests, builds, platform limits.
 - [references/types-and-ownership.md](references/types-and-ownership.md): structs, classes, enums, interfaces, generics, ARC, verbs, `unique`, borrows, `modifier`/`safe`.
-- [references/errors-and-diagnostics.md](references/errors-and-diagnostics.md): exceptions, Option/Result, `attempt`, panics, diagnostic formats, a table of diagnostics.
+- [references/errors-and-diagnostics.md](references/errors-and-diagnostics.md): exceptions, Option/Result, `attempt`, panics, integer overflow, diagnostic formats, a table of diagnostics.
 - [references/stdlib.md](references/stdlib.md): the modules that ship, their main functions, and the absent ones.
 - [references/freestanding.md](references/freestanding.md): bare-metal rules, manifest, entry, panic handler, MMIO, `asm`.
 - [references/common-mistakes.md](references/common-mistakes.md): wrong code, the real diagnostic, the fix.

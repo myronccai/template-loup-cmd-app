@@ -1,10 +1,10 @@
-# Freestanding (bare metal) Loup (toolchain 1.25.1)
+# Freestanding (bare metal) Loup (toolchain 1.36.0)
 
 `@mode(freestanding)` (`.lpfree`) compiles to a bare-metal image with no
 runtime: no heap by default, no ARC, no exceptions, no async, no standard
 library beyond a few freestanding modules. Every listing here passes
 `loup check` in a freestanding project; error outputs are `loup check
---format short`.
+--format short` (1.35.0).
 
 Contents: [Project and build](#project-and-build) · [Entry point](#entry-point) ·
 [Panics](#panics) · [Errors without exceptions](#errors-without-exceptions) ·
@@ -31,21 +31,23 @@ entry = "kmain"
 
 [freestanding]
 bounds = "trap"           # runtime bounds checks on buffer indexes
-overlays = "error"        # make a missing @unsafe on an overlay an error
 stack_check = "report"    # or "enforce"
 ```
 
 ```sh
 loup check                                        # works on every platform
-loup build --target freestanding --arch aarch64   # Linux only; default backend llbe needs ld.lld
-loup build --target freestanding --arch x86_64 --backend llvm
+loup build --target freestanding --arch aarch64   # Linux only; llbe lane needs ld.lld
+loup build --target freestanding --arch x86_64 --backend llvm   # x86_64 kernel default: llvm (clang)
 loup build --target freestanding --arch riscv64 --stack-report
-loup test --freestanding                          # builds tests and boots them under QEMU (x86_64)
 ```
 
-- Builds run on Linux only (macOS and Windows: `check` only). Without
+- Builds run on Linux only (macOS and Windows: `check` only), with the
+  self-hosted `loup build` (Stage0's freestanding C route is retired). Without
   `[linker] script` the build fails with `E-BUILD-FREESTANDING: freestanding
-  target requires [linker].script`.
+  target requires [linker].script`. The linker script's `ENTRY` must name the
+  `@entry` function (or the build reports `E-BUILD-NO-ENTRY`).
+- `[build] panic = "custom"` without a `@panic_handler` fails the build with
+  `E_PANIC_HANDLER_MISSING` (`loup check` does not report it).
 - QEMU is needed only to boot-test images.
 
 ## Entry point
@@ -120,14 +122,18 @@ func on_panic(msg: string, file: string, line: int): void {
 ```
 
 ```text
-src/main.lpfree:1:1: error: E_PANIC_HANDLER_SIG: `@panic_handler` `on_panic` must have one of the two normative signatures — `(msg: string, file: string, line: int): noreturn` or `(msg: string, file: string, line: int, source: PanicSource): noreturn` — it returns `void`; a panic handler must be `noreturn`, because returning from it resumes into the fault it was called to report (§3-3.6)
+src/main.lpfree:1:1: error: E_PANIC_HANDLER_SIG: `@panic_handler` `on_panic` must have one of the two normative signatures — `(msg: string, file: string, line: int): noreturn` or `(msg: string, file: string, line: int, source: PanicSource): noreturn` — it must return `noreturn`, because returning from a panic handler resumes into the fault it was called to report (§3-3.6)
 ```
 
-- A fourth parameter is allowed, but the `PanicSource` type is not declared
-  in 1.25.1; write `source: int` if you need it.
-- `panic("...")` is not resolved by the Stage0 compiler in any mode
-  (`undefined identifier`); trigger failures with `unreachable` or handle
-  them with `Result`.
+- A fourth parameter tells the handler why it was called. The `PanicSource`
+  type is still not declared (`undefined type 'PanicSource'`); write
+  `source: int`: 0 Assertion (`panic(msg)`), 1 BoundsCheck, 2 OverflowTrap,
+  3 UnwrapNone, 4 StackOverflow, 5 Unknown, 6 Unreachable, 7 DivideByZero.
+- `panic("...")`, a reached `unreachable`, `x!` and `.unwrap()` on `None`
+  call the handler (under `panic = "custom"`).
+- If an `@interrupt` or `@interruptSafe` body can panic (an integer guard, a
+  bounds check, `unwrap`), the handler must be `@interruptSafe` too, or the
+  image build fails with `E_INTERRUPT_SAFE_VIOLATION` listing every site.
 
 ## Errors without exceptions
 
@@ -213,8 +219,8 @@ src/main.lpfree:6:12: error: buffer index 4 is out of range for buffer[T, 4] (E_
 ```
 
 - A buffer initialized from an integer address is an **overlay** on existing
-  memory. Mark it `@unsafe("reason")` (a warning without it in 1.25.1, an
-  error with `[freestanding] overlays = "error"`):
+  memory. Mark it `@unsafe("reason")`; without it `loup check` reports
+  `E_OVERLAY_NOT_UNSAFE`:
 
 ```loup
 @mode(freestanding)
@@ -227,7 +233,11 @@ func read_word(addr: uint64, index: int): uint64 {
 ```
 
 - Integer types: `int` (64-bit), `int8` ... `uint64`. Write explicit casts
-  between widths (`x as uint32`); `int` arithmetic wraps on overflow.
+  between widths (`x as uint32`, checked). Arithmetic is checked: an
+  overflow, an out-of-range shift or `as`, calls the panic handler
+  (`OverflowTrap`), and a zero divisor too (`DivideByZero`). Use
+  `wrapping uint32` (or `@overflowWrapping` on a function) for deliberate
+  modular arithmetic: hashes, checksums, counters.
 
 ## MMIO
 
@@ -261,8 +271,17 @@ func kmain(): void {
 }
 ```
 
-- `Volatile[T].at(address)` gives a handle with `.read()` and `.write(v)`;
-  `mmioPtr(addr)` is a shorthand for a `Volatile` byte register.
+- `Volatile[T].at(address)` gives a handle with `.read(): T`, `.write(v: T)`
+  and `.modify(f)` (not atomic); each access is exactly `T` wide. `T` is a
+  primitive or a `@repr(C)` struct. `mmioPtr(addr)` is a shorthand for a
+  `Volatile` byte register.
+- A register whose byte order differs from the CPU's: `Volatile[uint32, Little]`
+  (or `Big`, `Native`) swaps on `read` / `write` when needed; for a block of
+  registers declare an `@interchange` struct and use
+  `Volatile.view[Regs].at(addr)`.
+- `[freestanding] rawpoke = ...` in the manifest gates every API that reads
+  or writes an arbitrary address (`Volatile[T].at`, `mmioPtr`, the atomics on
+  addresses); a package that does not set it is unaffected.
 - A `volatile borrow` parameter makes every access through it volatile.
   `volatile` is valid only on `borrow` parameters and only in `freestanding`
   and `host.native`. A volatile chain starts at a function the platform calls
@@ -321,18 +340,18 @@ func kmain(): void {
 - An interrupt handler may call only functions marked `@interruptSafe`
   (`E_INTERRUPT_SAFE_VIOLATION`). Write the frame parameter
   `frame: borrow InterruptFrame`; x86_64 handlers state
-  `has_error_code: true|false`, s390x and ARM handlers a `class:`. The 1.25.1
-  checker still warns that the frame is marshalled by value; the warning
-  does not fail the check.
+  `has_error_code: true|false`, s390x and ARM handlers a `class:`.
 
 ## What the checker does not catch
 
-`loup check` in 1.25.1 accepts several things the freestanding rules forbid
-and the backend drops or rejects. Do not write them:
+`loup check` in 1.36.0 accepts several things the freestanding rules forbid;
+the build then refuses them, or fails at link time. Do not write them:
 
-- growable collections (`var xs: list[int] = []; xs.push(1);` is accepted,
-  and the LLVM lane silently drops the `push`);
-- `println`, string interpolation and concatenation;
+- growable collections (`xs.push(1)` passes `check`; `loup build` stops with
+  `E-CODEGEN-UNHANDLED-METHOD`);
+- `println`, string interpolation and concatenation (the link fails:
+  `undefined reference to 'println'`);
+- `==` on lists, dicts or sets (`E_FREESTANDING_RUNTIME` at build time);
 - `async func` / `await`;
 - class construction without an `@allocator`;
 - `weak`, `dynamic class`, template fences, `bigint`, `decimal`.
@@ -342,7 +361,7 @@ Keep freestanding code to integers, `bool`, structs, enums, `buffer[T, N]`,
 
 ## Targets
 
-| Architecture (`--arch`) | Status in 1.25.1 |
+| Architecture (`--arch`) | Status (from 1.25.1; riscv32 llbe kernels run since 1.31.0) |
 |---|---|
 | `x86_64`, `aarch64`, `riscv64` | boot-verified under QEMU (llvm and llbe lanes) |
 | `armv7`, Cortex-M (`thumbv8.1m.main`, other `thumb*`) | boot-verified |

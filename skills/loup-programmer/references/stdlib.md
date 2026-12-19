@@ -1,6 +1,6 @@
-# Standard library (toolchain 1.25.1)
+# Standard library (toolchain 1.36.0)
 
-The standard library ships 47 modules. Many modules described in the
+The standard library ships 58 modules. Many modules described in the
 specification do not exist yet; importing one is a compile error. Check this
 file before importing anything.
 
@@ -17,7 +17,7 @@ Always in scope, no import: `print`, `println`, `printErr`, `str`, `repr`,
 `exit`, `args`, `env`, `readText`, `writeText`, `readBytes`, `writeBytes`,
 `exists`, `exec`, `execShell`, `execReplace`, `spawnBlocking`, `runtime`
 (`runtime.args()`), the exception classes, `Ok`/`Err`/`Some`/`None`,
-`Volatile`, `mmioPtr`. `panic` is specified but undefined in hosted code.
+`Volatile`, `mmioPtr`, `panic`, `Thread`, `AssertionError`.
 
 ## Module map
 
@@ -55,20 +55,24 @@ Always in scope, no import: `print`, `println`, `printErr`, `str`, `repr`,
 | `debug.profiler` | profiling helpers |
 | `testing` | `skipTest(reason)`, `runTest`, `TestResult` |
 | `loup.log` | `getLogger(name)`, `Logger.trace/debug/info/warn/error`, `Level` (writes to stdout) |
+| `sync.channel` | `channel[T](capacity): (Sender[T], Receiver[T])`; `send`, `trySend`, `close`; `recv(): Option[T]`, `tryRecv`, `for (v in rx)`; `ClosedChannelError` |
+| `sync.semaphore` | `Semaphore(permits)`: `acquire`, `tryAcquire`, `release`, `available` |
+| `io.buffer` | `Buffer(capacity)`: `appendText`, `append(view)`, `length`, `capacity`, `view(a, b)`, `filled()`, `discard(n)`, `clear()`; `BufferView` (no copy) |
+| `runtime` | `runtime.configure(RuntimeConfig(...))`: which executor runs async tasks (`ExecutorConfig`) |
+| `lang.executor` | `workerCount()`, `usableCpus()`, `onEachWorker(body)` |
+| `core.sensitivity` | `Mark`, `Level`, `Retention`, `Reason`, `OPEN`, `raise(a, b)` (a portable module) |
+| `debug.tracing` | the types of `runtime.debug` (trace events, portals, frames) for time-travel debugging |
 | `lang.compiler` | compiler service wrapper |
 | `native.atomic` | `.lphc` only: x86-64 barriers |
 | `native.css` | the s390x channel subsystem (not CSS) |
 | `debug.assert_fs`, `debug.freestanding`, `debug.recording` | freestanding only |
+| `web.dom`, `web.storage`, `web.js`, `web.components`, `ui.web` | the browser runtime's modules (they import on the host, but do their work only in a page) |
 
 Notes:
 
 - JSON is `system.json`; there is no `data.json`.
 - `core.time` is the clock/duration module (`Instant`, `Duration`);
   `system.time` is a different, host-side module.
-- **Import at most one of `data.toml`, `data.xml` and `data.yaml` per
-  program.** Two of them in one program fail with
-  ``type `_Cursor` is defined by more than one imported module``.
-- `data.xml` prints a stray `warning: value is already Any` when used.
 - Methods marked `modifier` in the stdlib (for example `Random.intRange`,
   `PriorityQueue.push`) must be called inside `safe { ... }`.
 
@@ -310,6 +314,31 @@ none
 `exec`/`run` return a `ProcResult` with `exit_code`, `stdout` and `stderr`
 (`bytes`; `.decode()` gives a string). A non-zero exit does not throw.
 
+## Channels between tasks
+
+```loup
+@mode(host.scripted)
+
+from sync.channel import (channel);
+
+let (tx, rx) = channel[int](4);
+tx.send(1);
+tx.send(2);
+tx.close();
+for (v in rx) {
+    println(v);
+}
+```
+
+```text
+1
+2
+```
+
+Under `loup run` there is one thread: a `send` to a full channel or a `recv`
+from an empty open one that no other task can complete raises `LifetimeError`
+instead of blocking forever.
+
 ## Data formats
 
 ```loup
@@ -401,11 +430,11 @@ GET /health -> 200 up
 ```
 
 Serve it (blocks forever, one connection at a time; needs the net
-capability):
+capability, and a network host, which the self-hosted `loup run` lacks):
 
 ```sh
 # in server.lpscr add:  from net.http import (serve);  serve("127.0.0.1", 8080, route);
-loup run --allow-net server.lpscr
+loup-bootstrap run --allow-net server.lpscr
 ```
 
 There is no HTTP client, router, cookie support, TLS or async handler.
@@ -414,32 +443,31 @@ for raw sockets.
 
 ## Absent modules
 
-Do not import these; none has an implementation in 1.25.1:
+Do not import these; none has an implementation in 1.36.0:
 
 | Area | Absent |
 |---|---|
 | CLI and config | `loup.cli`, `loup.config` |
 | Reflection | `core.reflect`, `core.inspect`, `core.serialization` (and `typeof`) |
 | Networking | `net.tls`, `net.dns`, `net.ws`, any HTTP client |
-| Concurrency | every `sync.*` module (`thread`, `mutex`, `atomic`, `channel`, `semaphore`, `shared`) |
+| Concurrency | `sync.thread`, `sync.mutex`, `sync.atomic`, `sync.shared` (`sync.channel` and `sync.semaphore` exist) |
 | App | `thisapp` |
-| Browser and UI | every `web.*` (`dom`, `storage`, `workers`, `css`, components) and `ui.*` (`ui.web`, `ui.desktop`, `ui.fence`, `ui.animation`) |
+| Browser and UI | `web.workers`, `web.css`, `ui.desktop`, `ui.fence`, `ui.animation`, and the `loup.ui` toolkit (in no edition yet). (`web.dom`, `web.storage`, `web.js`, `web.components` and `ui.web` work only in the `loup-rt.wasm` browser runtime.) |
 | Native | `native.simd`, `native.ffi`, `native.mem`, `native.gpu`, `native.webgpu`, `native.hal`, `native.tpu`, `native.window`, `native.audio` |
 | Language | `lang.interop.*`, `lang.macro` |
 | ML | `loup.tensor`, `loup.autodiff`, `loup.tpu` |
 | Debug | `debug.browser` |
-| Packages | `loup.http`, `loup.schema`, `loup.cache`, `loup.ai`, `loup.queue` (stubs), `webworks` |
+| Packages | `loup.http`, `loup.schema`, `loup.cache`, `loup.ai`, `loup.queue`, `webworks`. In Lite also every `loup.crypto` module outside `loup.crypto.hash` (and `.util.hex`), and `loup.httpd`: those are Loup Full. |
 
 What you see when you try:
 
-- `'core.reflect' is not a standard-library module (namespace 'core' is reserved for the standard library)`
-- `unresolved package import 'loup/cli': searched package roots [...]`
-- `` `sync.thread` is not available in the scripted runtime `` (in every mode)
+- `error[E_IMPORT_UNKNOWN_STDLIB]: 'core.reflect' is not a standard-library module (namespace 'core' is reserved for the standard library)` (also `sync.thread`, `net.tls`, ...)
+- `error[E0102]: unresolved package import 'loup/cli': searched package roots [...]`
 
 Alternatives: parse `args()` / `runtime.args()` by hand instead of
 `loup.cli`; read config with `data.toml`, `data.ini` or `system.json`; run
 `curl` through `exec([...])` instead of an HTTP client; use processes
-(`exec`) or `spawnBlocking` instead of threads.
+(`exec`), `spawnBlocking` or `sync.channel` instead of threads.
 
 The standard library owns the namespaces `core io data net sync concurrent
 web ui native lang debug structures` and the `loup.` prefix. Do not create
